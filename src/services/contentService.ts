@@ -236,3 +236,18 @@ export async function recordPublishHistory(data: {
     body: JSON.stringify(data),
   });
 }
+
+export type TikTokPreviewResponse = {
+  thumbnail_url: string;
+  original_thumbnail_url: string;
+  title: string;
+  author_name: string;
+  embed_html: string;
+};
+
+export async function fetchTikTokPreview(url: string): Promise<TikTokPreviewResponse> {
+  return localApiRequest<TikTokPreviewResponse>('/api/tiktok-preview', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
