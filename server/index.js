@@ -305,6 +305,8 @@ async function ensureDatabaseSchema() {
         ALTER TABLE hero_content ADD COLUMN IF NOT EXISTS profile_image_alt TEXT;
         ALTER TABLE about_content ADD COLUMN IF NOT EXISTS profile_image_alt TEXT;
         ALTER TABLE services ADD COLUMN IF NOT EXISTS image_alt TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS tiktok_url TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS tiktok_embed_html TEXT;
       `);
       console.log('[db] Media persistence and alt text schema verified.');
     } catch (migErr) {
@@ -1176,6 +1178,8 @@ collectionRoutes('projects', 'projects', [
   'result_metric',
   'result_description',
   'case_study_url',
+  'tiktok_url',
+  'tiktok_embed_html',
   'display_order',
 ]);
 
@@ -1310,6 +1314,135 @@ app.get('/api/media', requireAdmin, async (_req, res) => {
   }
 });
 
+async function saveImageBufferToMedia({ buffer, fileName, contentType, folder = 'general', altText = null }) {
+  const safeFolder = String(folder || 'general').replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
+  const safeName = `${Date.now()}-${String(fileName).replace(/[^a-zA-Z0-9._-]/g, '') || 'image.jpg'}`;
+  const storagePath = `${safeFolder}/${safeName}`;
+  const fileUrl = `/uploads/${storagePath}`;
+  const dataUrl = `data:${contentType};base64,${buffer.toString('base64')}`;
+
+  try {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const targetDir = path.join(uploadsDir, safeFolder);
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.writeFileSync(path.join(targetDir, safeName), buffer);
+  } catch (fsErr) {
+    // Serverless environments (e.g. Vercel) can have a read-only filesystem; DB data_url fallback handles serving.
+    console.warn('[media-upload] Filesystem write skipped, relying on DB data_url:', fsErr.message);
+  }
+
+  try {
+    await query('ALTER TABLE media_items ADD COLUMN IF NOT EXISTS data_url TEXT');
+  } catch (altErr) {
+    console.warn('[media-upload] Column alter check note:', altErr.message);
+  }
+
+  try {
+    const result = await query(
+      'INSERT INTO media_items (file_name, file_url, storage_path, file_type, file_size, alt_text, data_url) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, file_name, file_url, storage_path, file_type, file_size, alt_text, uploaded_at',
+      [fileName, fileUrl, storagePath, contentType, buffer.length, altText, dataUrl],
+    );
+    return result.rows[0];
+  } catch (insertErr) {
+    console.error('[media-upload] Primary insert with data_url failed:', insertErr.message);
+    const result = await query(
+      'INSERT INTO media_items (file_name, file_url, storage_path, file_type, file_size, alt_text) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, file_name, file_url, storage_path, file_type, file_size, alt_text, uploaded_at',
+      [fileName, fileUrl, storagePath, contentType, buffer.length, altText],
+    );
+    return result.rows[0];
+  }
+}
+
+function isValidTikTokUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'tiktok.com' ||
+      host.endsWith('.tiktok.com') ||
+      host === 'vm.tiktok.com' ||
+      host === 'vt.tiktok.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/tiktok-preview', requireAdmin, async (req, res) => {
+  try {
+    const rawUrl = String(req.body?.url || '').trim();
+    if (!isValidTikTokUrl(rawUrl)) {
+      fail(res, 400, 'Please enter a valid TikTok URL (tiktok.com, vm.tiktok.com, or vt.tiktok.com).');
+      return;
+    }
+
+    const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(rawUrl)}`;
+    const oembedRes = await fetch(oembedUrl, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; FenuCMS/1.0)',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!oembedRes.ok) {
+      fail(res, 502, "Couldn't fetch thumbnail, please upload a cover image manually.");
+      return;
+    }
+
+    const oembed = await oembedRes.json();
+    if (!oembed?.thumbnail_url) {
+      fail(res, 502, "Couldn't fetch thumbnail, please upload a cover image manually.");
+      return;
+    }
+
+    // Download the thumbnail and save it to our Media Library so it never expires.
+    const thumbRes = await fetch(oembed.thumbnail_url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FenuCMS/1.0)' },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!thumbRes.ok) {
+      fail(res, 502, "Couldn't fetch thumbnail, please upload a cover image manually.");
+      return;
+    }
+
+    const rawContentType = (thumbRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    const contentType = rawContentType.startsWith('image/') ? rawContentType : 'image/jpeg';
+    const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(await thumbRes.arrayBuffer());
+
+    if (!buffer.length || buffer.length > 10 * 1024 * 1024) {
+      fail(res, 502, "Couldn't fetch thumbnail, please upload a cover image manually.");
+      return;
+    }
+
+    const slugPart = String(oembed.author_name || 'tiktok')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '')
+      .slice(0, 24) || 'tiktok';
+    const mediaItem = await saveImageBufferToMedia({
+      buffer,
+      fileName: `tiktok-${slugPart}.${ext}`,
+      contentType,
+      folder: 'projects',
+      altText: oembed.title ? String(oembed.title).slice(0, 200) : 'TikTok video thumbnail',
+    });
+
+    ok(res, {
+      thumbnail_url: mediaItem.file_url,
+      original_thumbnail_url: oembed.thumbnail_url,
+      title: oembed.title || '',
+      author_name: oembed.author_name || '',
+      embed_html: oembed.html || '',
+    });
+  } catch (error) {
+    console.error('[tiktok-preview] Error:', error);
+    fail(res, 502, "Couldn't fetch thumbnail, please upload a cover image manually.");
+  }
+});
+
 app.post('/api/media/upload', requireAdmin, async (req, res) => {
   try {
     const { fileName, contentType, dataUrl, altText, folder } = req.body || {};
@@ -1331,38 +1464,15 @@ app.post('/api/media/upload', requireAdmin, async (req, res) => {
       fail(res, 400, 'File must be smaller than 10 MB.');
       return;
     }
-    fs.mkdirSync(uploadsDir, { recursive: true });
-    const safeFolder = String(folder || 'general').replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
-    const targetDir = path.join(uploadsDir, safeFolder);
-    fs.mkdirSync(targetDir, { recursive: true });
-    const safeName = `${Date.now()}-${String(fileName).replace(/[^a-zA-Z0-9._-]/g, '')}`;
-    const filePath = path.join(targetDir, safeName);
-    fs.writeFileSync(filePath, buffer);
-    const storagePath = `${safeFolder}/${safeName}`;
-    const fileUrl = `/uploads/${storagePath}`;
-
-    // Ensure data_url column exists in media_items before insert
-    try {
-      await query('ALTER TABLE media_items ADD COLUMN IF NOT EXISTS data_url TEXT');
-    } catch (altErr) {
-      console.warn('[media-upload] Column alter check note:', altErr.message);
-    }
-
-    let result;
-    try {
-      result = await query(
-        'INSERT INTO media_items (file_name, file_url, storage_path, file_type, file_size, alt_text, data_url) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, file_name, file_url, storage_path, file_type, file_size, alt_text, uploaded_at',
-        [fileName, fileUrl, storagePath, contentType, buffer.length, altText || null, dataUrl],
-      );
-    } catch (insertErr) {
-      console.error('[media-upload] Primary insert with data_url failed:', insertErr.message);
-      result = await query(
-        'INSERT INTO media_items (file_name, file_url, storage_path, file_type, file_size, alt_text) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, file_name, file_url, storage_path, file_type, file_size, alt_text, uploaded_at',
-        [fileName, fileUrl, storagePath, contentType, buffer.length, altText || null],
-      );
-    }
-    console.log(`[media-upload] Successfully stored: ${storagePath} (${buffer.length} bytes)`);
-    ok(res, result.rows[0]);
+    const saved = await saveImageBufferToMedia({
+      buffer,
+      fileName,
+      contentType,
+      folder: folder || 'general',
+      altText: altText || null,
+    });
+    console.log(`[media-upload] Successfully stored: ${saved.storage_path} (${buffer.length} bytes)`);
+    ok(res, saved);
   } catch (error) {
     console.error('Error uploading media:', error);
     fail(res, 500, error.message || 'Failed to upload media.');

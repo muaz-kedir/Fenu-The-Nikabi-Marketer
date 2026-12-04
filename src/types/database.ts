@@ -155,6 +155,8 @@ export type ProjectItem = {
   result_metric: string;
   result_description: string | null;
   case_study_url: string;
+  tiktok_url?: string | null;
+  tiktok_embed_html?: string | null;
   verified_results?: string | null;
   is_featured: boolean;
   is_published: boolean;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import {
   ArrowDown,
@@ -8,7 +8,9 @@ import {
   EyeOff,
   FolderKanban,
   Image as ImageIcon,
+  Loader2,
   Pencil,
+  Play,
   Plus,
   Send,
   Star,
@@ -24,6 +26,7 @@ import {
   adminReorder,
   adminUnpublish,
   adminUpdate,
+  fetchTikTokPreview,
 } from '../../services/contentService';
 import type { ProjectItem } from '../../types/database';
 
@@ -50,7 +53,9 @@ const emptyForm = {
   result_description: 'Organic impressions',
   verified_results: [] as string[],
   services_provided: [] as string[],
-  case_study_url: '#contact',
+  case_study_url: '',
+  tiktok_url: '',
+  tiktok_embed_html: '',
   is_featured: true,
   is_published: true,
   is_visible: true,
@@ -74,6 +79,128 @@ export function ProjectsPage() {
   const [newServiceTag, setNewServiceTag] = useState('');
   const [newImageUrl, setNewImageUrl] = useState('');
 
+  // TikTok preview state
+  const [tiktokLoading, setTiktokLoading] = useState(false);
+  const [tiktokError, setTiktokError] = useState('');
+  const [tiktokPreview, setTiktokPreview] = useState<{
+    thumbnailUrl: string;
+    title: string;
+    authorName: string;
+  } | null>(null);
+  const [autoTikTokCoverUrl, setAutoTikTokCoverUrl] = useState('');
+  const tiktokDebounceRef = useRef<number | null>(null);
+  const lastFetchedTikTokUrlRef = useRef<string>('');
+
+  const isValidTikTokUrl = (raw: string) => {
+    try {
+      const parsed = new URL(raw.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'tiktok.com' ||
+        host.endsWith('.tiktok.com') ||
+        host === 'vm.tiktok.com' ||
+        host === 'vt.tiktok.com'
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const runTikTokFetch = async (url: string) => {
+    const trimmed = url.trim();
+    if (!trimmed) {
+      setTiktokError('');
+      setTiktokPreview(null);
+      return;
+    }
+    if (!isValidTikTokUrl(trimmed)) {
+      setTiktokError('Please enter a valid TikTok link (tiktok.com, vm.tiktok.com, or vt.tiktok.com).');
+      setTiktokPreview(null);
+      return;
+    }
+    if (lastFetchedTikTokUrlRef.current === trimmed && tiktokPreview) {
+      return;
+    }
+
+    setTiktokError('');
+    setTiktokLoading(true);
+    try {
+      const preview = await fetchTikTokPreview(trimmed);
+      lastFetchedTikTokUrlRef.current = trimmed;
+      setTiktokPreview({
+        thumbnailUrl: preview.thumbnail_url,
+        title: preview.title,
+        authorName: preview.author_name,
+      });
+      setAutoTikTokCoverUrl(preview.thumbnail_url);
+
+      setForm((prev) => {
+        const shouldAutoFillCover =
+          !prev.cover_image_url || prev.cover_image_url === autoTikTokCoverUrl;
+        return {
+          ...prev,
+          title: prev.title.trim() ? prev.title : preview.title || prev.title,
+          cover_image_url: shouldAutoFillCover ? preview.thumbnail_url : prev.cover_image_url,
+          tiktok_embed_html: preview.embed_html || prev.tiktok_embed_html,
+        };
+      });
+    } catch {
+      setTiktokError("Couldn't fetch thumbnail, please upload a cover image manually.");
+      setTiktokPreview(null);
+    } finally {
+      setTiktokLoading(false);
+    }
+  };
+
+  const handleTikTokUrlChange = (value: string) => {
+    setForm((prev) => ({
+      ...prev,
+      tiktok_url: value,
+      ...(value.trim() ? {} : { tiktok_embed_html: '' }),
+    }));
+
+    if (tiktokDebounceRef.current) {
+      window.clearTimeout(tiktokDebounceRef.current);
+    }
+
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setTiktokError('');
+      setTiktokPreview(null);
+      lastFetchedTikTokUrlRef.current = '';
+      return;
+    }
+
+    if (!isValidTikTokUrl(trimmed)) {
+      setTiktokError('Please enter a valid TikTok link (tiktok.com, vm.tiktok.com, or vt.tiktok.com).');
+      setTiktokPreview(null);
+      return;
+    }
+
+    setTiktokError('');
+    tiktokDebounceRef.current = window.setTimeout(() => {
+      void runTikTokFetch(trimmed);
+    }, 350);
+  };
+
+  const handleRemoveTikTok = () => {
+    if (tiktokDebounceRef.current) {
+      window.clearTimeout(tiktokDebounceRef.current);
+    }
+    lastFetchedTikTokUrlRef.current = '';
+    setTiktokPreview(null);
+    setTiktokError('');
+    setForm((prev) => ({
+      ...prev,
+      tiktok_url: '',
+      tiktok_embed_html: '',
+      cover_image_url:
+        prev.cover_image_url === autoTikTokCoverUrl ? '' : prev.cover_image_url,
+    }));
+    setAutoTikTokCoverUrl('');
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
@@ -94,16 +221,25 @@ export function ProjectsPage() {
   }, []);
 
   const resetForm = () => {
+    if (tiktokDebounceRef.current) {
+      window.clearTimeout(tiktokDebounceRef.current);
+    }
     setForm(emptyForm);
     setEditingId(null);
     setIsFormOpen(false);
     setNewResultBullet('');
     setNewServiceTag('');
     setNewImageUrl('');
+    setTiktokLoading(false);
+    setTiktokError('');
+    setTiktokPreview(null);
+    setAutoTikTokCoverUrl('');
+    lastFetchedTikTokUrlRef.current = '';
   };
 
   const startEdit = (project: ProjectItem) => {
     setEditingId(project.id);
+    const existingTikTok = project.tiktok_url || '';
     setForm({
       title: project.title,
       slug: project.slug || '',
@@ -119,12 +255,27 @@ export function ProjectsPage() {
       result_description: project.result_description || '',
       verified_results: Array.isArray(project.verified_results) ? project.verified_results : [],
       services_provided: Array.isArray(project.services_provided) ? project.services_provided : [],
-      case_study_url: project.case_study_url || '#contact',
+      case_study_url: project.case_study_url || '',
+      tiktok_url: existingTikTok,
+      tiktok_embed_html: project.tiktok_embed_html || '',
       is_featured: project.is_featured,
       is_published: project.is_published,
       is_visible: project.is_visible !== false,
       display_order: project.display_order,
     });
+    setTiktokError('');
+    setTiktokLoading(false);
+    lastFetchedTikTokUrlRef.current = existingTikTok;
+    setAutoTikTokCoverUrl(existingTikTok && project.cover_image_url ? project.cover_image_url : '');
+    setTiktokPreview(
+      existingTikTok && project.cover_image_url
+        ? {
+            thumbnailUrl: project.cover_image_url,
+            title: project.title,
+            authorName: '',
+          }
+        : null,
+    );
     setIsFormOpen(true);
   };
 
@@ -468,6 +619,76 @@ export function ProjectsPage() {
               </div>
             </div>
 
+            {/* TikTok Video URL (Optional) - directly above Cover Image */}
+            <div className="space-y-2 rounded-xl border border-white/10 bg-[#16141c] p-3.5">
+              <label className="block text-xs font-medium text-white">
+                TikTok Video URL (Optional)
+              </label>
+              <div className="relative">
+                <input
+                  type="url"
+                  value={form.tiktok_url}
+                  onChange={(e) => handleTikTokUrlChange(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (pasted) {
+                      e.preventDefault();
+                      handleTikTokUrlChange(pasted);
+                    }
+                  }}
+                  placeholder="Paste TikTok video link, e.g. https://www.tiktok.com/@username/video/123456789"
+                  className="w-full rounded-xl border border-white/10 bg-[#131117] px-3 py-2 pr-9 text-xs text-white focus:border-[#f04796] focus:ring-1 focus:ring-[#f04796] focus:outline-hidden"
+                />
+                {tiktokLoading && (
+                  <Loader2
+                    size={15}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-[#f04796]"
+                  />
+                )}
+              </div>
+
+              {tiktokError && (
+                <p className="text-xs text-rose-400">{tiktokError}</p>
+              )}
+
+              {tiktokPreview && (
+                <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#131117] p-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-[#0a0a0a]">
+                      <img
+                        src={tiktokPreview.thumbnailUrl}
+                        alt={tiktokPreview.title || 'TikTok thumbnail preview'}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/35">
+                        <Play size={14} className="fill-white text-white" />
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-white">
+                        {tiktokPreview.title || 'TikTok Video'}
+                      </p>
+                      {tiktokPreview.authorName && (
+                        <p className="truncate text-[11px] text-[#f6b7d2]">
+                          @{tiktokPreview.authorName}
+                        </p>
+                      )}
+                      <p className="text-[10px] text-white/50">
+                        Thumbnail saved to Media Library
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemoveTikTok}
+                    className="shrink-0 rounded-lg border border-white/10 bg-[#0a0a0a] px-2.5 py-1 text-[11px] font-medium text-white/80 transition hover:border-rose-400/50 hover:text-rose-300"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+
             {/* Imagery & Uploads */}
             <div className="grid gap-4 sm:grid-cols-2">
               <ImageUploadField
@@ -479,14 +700,20 @@ export function ProjectsPage() {
               />
 
               <div className="space-y-2">
-                <label className="block text-xs font-medium text-white">Case Study Link</label>
-                <input
-                  type="text"
-                  value={form.case_study_url}
-                  onChange={(e) => setForm({ ...form, case_study_url: e.target.value })}
-                  placeholder="#contact"
-                  className="w-full rounded-xl border border-white/10 bg-[#16141c] px-3 py-2 text-xs text-white focus:border-[#f04796] focus:ring-1 focus:ring-[#f04796] focus:bg-[#16141c] focus:outline-hidden"
-                />
+                {!form.tiktok_url.trim() && (
+                  <>
+                    <label className="block text-xs font-medium text-white">
+                      Case Study Link (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={form.case_study_url}
+                      onChange={(e) => setForm({ ...form, case_study_url: e.target.value })}
+                      placeholder="https://... or #contact"
+                      className="w-full rounded-xl border border-white/10 bg-[#16141c] px-3 py-2 text-xs text-white focus:border-[#f04796] focus:ring-1 focus:ring-[#f04796] focus:bg-[#16141c] focus:outline-hidden"
+                    />
+                  </>
+                )}
 
                 <div className="pt-4 space-y-2">
                   <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-white">
@@ -607,6 +834,11 @@ export function ProjectsPage() {
                       {project.category && (
                         <span className="rounded-md bg-[#0a0a0a] px-2 py-0.5 text-[10px] font-medium text-[#f6b7d2] border border-white/10">
                           {project.category}
+                        </span>
+                      )}
+                      {project.tiktok_url && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-[#f04796]/15 border border-[#f04796]/40 px-2 py-0.5 text-[10px] font-semibold text-[#f6b7d2]">
+                          <Play size={9} className="fill-current" /> TikTok
                         </span>
                       )}
                     </div>

@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS projects (
   result_metric TEXT,
   result_description TEXT,
   case_study_url TEXT,
+  tiktok_url TEXT,
+  tiktok_embed_html TEXT,
   display_order INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
