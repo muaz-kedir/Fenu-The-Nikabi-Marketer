@@ -6,7 +6,7 @@ import { apiBaseUrl } from '../../services/localApi';
 import { isSupabaseConfigured } from '../../services/supabase';
 
 export function LoginPage() {
-  const [email, setEmail] = useState('admin@example.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -64,7 +64,7 @@ export function LoginPage() {
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 className="w-full rounded-xl border border-white/10 bg-[#16141c] pl-10 pr-3 py-2.5 text-xs text-white placeholder:text-white/30 focus:border-[#f04796] focus:ring-1 focus:ring-[#f04796] focus:outline-hidden transition"
-                placeholder="admin@example.com"
+                placeholder="fenu.the.nikabi.marketer@gmail.com"
                 required
               />
             </div>
